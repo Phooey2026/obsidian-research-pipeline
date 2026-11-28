@@ -29,6 +29,9 @@ Usage:
     python3 settle_portfolio.py --dry-run    # preview only, no write
     python3 settle_portfolio.py --skip-refresh   # settlement only
     python3 settle_portfolio.py --skip-settlement  # price refresh only
+    python3 settle_portfolio.py --as-of 2026-11-20 --settle-date 2026-11-21
+        # price everything at the 2026-11-20 close (or the last close before it) and
+        # stamp the trade log / price_date with the settle date (default: the as-of date)
 """
 
 import os
@@ -79,6 +82,17 @@ KNOWN_ETFS = {
 }
 
 
+# Nov 2026: --as-of prices the refresh AND the trade fills at a past close (the usual
+# weekend convention is the previous Friday's close); --settle-date is the date written
+# to trade_log / price_date (default: the as-of date, or today when --as-of is not given).
+AS_OF = None
+SETTLE_DATE = None
+
+
+def _today() -> str:
+    return SETTLE_DATE or datetime.date.today().isoformat()
+
+
 def load_json(path: str, default):
     if not os.path.exists(path):
         return default
@@ -96,7 +110,13 @@ def fetch_latest_close(ticker: str):
     history(), not .info fields, which have shown basis-mismatch bugs."""
     try:
         import yfinance as yf
-        hist = yf.Ticker(ticker).history(period="5d")
+        if AS_OF:
+            _d = datetime.date.fromisoformat(AS_OF)
+            hist = yf.Ticker(ticker).history(
+                start=(_d - datetime.timedelta(days=7)).isoformat(),
+                end=(_d + datetime.timedelta(days=1)).isoformat())
+        else:
+            hist = yf.Ticker(ticker).history(period="5d")
         if hist is None or hist.empty:
             return None
         closes = hist["Close"].dropna()
@@ -111,7 +131,7 @@ def fetch_latest_close(ticker: str):
 def refresh_prices(holdings: dict, dry_run: bool) -> dict:
     print("\n── Price Refresh ──────────────────────────────────────")
     positions = holdings.get("positions", {})
-    today = datetime.date.today().isoformat()
+    today = _today()
     refreshed, failed = 0, []
 
     for ticker, pos in positions.items():
@@ -190,7 +210,7 @@ def settle_trades(holdings: dict, feedback: dict, dry_run: bool,
     trade_log  = holdings.setdefault("trade_log", [])
     summary    = holdings.setdefault("summary", {})
     cash       = summary.get("cash_value", 0.0)
-    today      = datetime.date.today().isoformat()
+    today      = _today()
 
     # Oct 2026: total portfolio value is (to a very close approximation)
     # invariant across these trades — a buy or sell just moves `dollars`
@@ -432,11 +452,29 @@ def main():
     parser.add_argument("--ignore-cash-floor", action="store_true",
                          help=f"Settle buys even if they breach the {CASH_FLOOR_PCT:.0f}% cash floor "
                               f"(manual override — use deliberately, not as a default)")
+    parser.add_argument("--as-of", metavar="YYYY-MM-DD",
+                         help="Use the close on (or the last close before) this date for the refresh and all fills")
+    parser.add_argument("--settle-date", metavar="YYYY-MM-DD",
+                         help="Date stamped on trade_log/price_date (default: the --as-of date)")
     args = parser.parse_args()
+
+    global AS_OF, SETTLE_DATE
+    if args.as_of:
+        try:
+            datetime.date.fromisoformat(args.as_of)
+            datetime.date.fromisoformat(args.settle_date or args.as_of)
+        except ValueError:
+            sys.exit("✗ --as-of / --settle-date must be YYYY-MM-DD")
+        AS_OF = args.as_of
+        SETTLE_DATE = args.settle_date or args.as_of
+    elif args.settle_date:
+        sys.exit("✗ --settle-date needs --as-of")
 
     print("═" * 56)
     print("  Portfolio Settlement — Obsidian Capital")
     print(f"  {datetime.date.today().isoformat()}")
+    if AS_OF:
+        print(f"  Pricing as of the {AS_OF} close; stamping {_today()}")
     if args.dry_run:
         print("  Mode: DRY RUN (no changes will be written)")
     if args.ignore_cash_floor:

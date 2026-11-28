@@ -475,6 +475,10 @@ python3 settle_portfolio.py --skip-settlement
 python3 jansky_review.py
 python3 settle_portfolio.py --dry-run    # preview first — recommended. 
 python3 settle_portfolio.py              # then for real
+#    Settling on a day other than the weekend? Price the fills at the previous Friday's
+#    close, the usual convention (added Nov 28, 2026):
+#      python3 settle_portfolio.py --as-of 2026-11-27 --settle-date 2026-11-28
+#    then `python3 settle_portfolio.py --skip-settlement` to mark to the latest close.
 
 # 9. Post-run health check
 python3 pipeline_health.py
@@ -2467,6 +2471,45 @@ were confirmed against real output; the rest were tested with mocks.
 - ✅ **`diag_xbrl.py` could only show a fixed concept list** — `--scan`,
   `+Concept`.
 
+### Changes (November 28, 2026 — first run on the materiality prompt; settle at the weekend close)
+
+First Saturday run with the Nov 23 Jupiter prompt (`d8c3466`). Verdicts went from 42 ACCUMULATE /
+65 WATCH / 21 AVOID to 59 / 64 / 5 (counted from the sector listing and confirmed with
+`verdict_mix.py`). Of the 24 High-legal names, 15 are now ACCUMULATE (AMGN, AMZN, BA, CHRW, CRM,
+CVS, ELV, FCX, GOOG, IP, LLY, LMT, META, RTX, WFC); the other nine were WATCH (AAPL, BHP, BYD,
+HUM, INTC, RIO, VST) or AVOID (FLUT, VALE), for non-legal reasons stated in their summaries.
+
+- ✅ **Materiality line landed.** 128 of 128 summaries carry it (C's is mid-paragraph rather than
+  on its own line). Ratings: Immaterial 70, Manageable 58, Material 0, Existential 0; all 24
+  High-legal names are Manageable. No ACCUMULATE is rated Material or Existential. WFC, META, GOOG,
+  CVS and ELV size the driving proceeding against market cap and free cash flow; LLY and VST say the
+  exposure cannot be sized from the data. BA is borderline (Jupiter itself calls its settlement
+  outflow a meaningful share of free cash flow on a 738% debt/equity balance sheet). The Material
+  tier has not been exercised yet; watch whether it ever fires.
+- ✅ **`verdict_mix.py` reads the Materiality line**: counts per rating, ACCUMULATE names rated
+  Material/Existential (should be none), each High-legal name with verdict and rating, and tickers
+  without a line. The regex accepts the line anywhere in the text.
+- ✅ **`settle_portfolio.py --as-of DATE [--settle-date DATE]`**: prices the refresh and every fill at
+  that date's close (or the last close before it), and stamps `trade_log` / `price_date` with the
+  settle date (default: the as-of date). `--settle-date` alone is rejected. Reason: the Nov 21
+  trades were settled on Monday Nov 23 at live prices, not at the weekend convention (previous
+  Friday close).
+- ✅ **Nov 23 settlement restated at the Nov 20 close** (one-off, `restate_settlement.py`): reversed the
+  13 fills of 2026-11-23 from the trade log (share counts from the settlement printout; DVN's
+  deleted position restored from its $50.73 average cost = $500,000 basis) and checked that cash
+  returned to Jansky's pre-trade $26,894,228 ($26,894,227.55). Then
+  `settle_portfolio.py --as-of 2026-11-20 --settle-date 2026-11-21` re-settled them, and
+  `--skip-settlement` marked the book to the Nov 27 close ($189.30M, cash $28.50M = 15.1%). The file
+  before the restatement is `neptune_holdings.bak_20261128.json`. Example: NVDA's $1M add filled at
+  $125.53 (7,966 sh) instead of $164.23 (6,089 sh). The script is specific to that settlement.
+- ✅ **Not a bug: the NVDA +19.9% Delta Tracker line.** NVDA really closed at $125.53 on Nov 20 and
+  $165.05 on Nov 23. yfinance `.info` and `history()` agree on closes (checked for 7 tickers), so
+  the "`.info` basis mismatch" suspicion was wrong. Design gap noted: a pitch is evaluated on the
+  Saturday price and fills at the settle-time price, with no price-drift check.
+- ⚠️ **Open: Jansky pass 21 decision parse (Nov 28)** printed "8 of 9 decisions, rest PENDING" and
+  listed VDE twice. `jansky_trade_feedback.json` is keyed by ticker, so a duplicate collapses to one
+  entry. Pending: find which pitch was not decided and why VDE appears twice.
+
 ### Changes (November 23, 2026 — Jupiter legal materiality)
 
 First run of the new verdict-definition prompt (`1781e88`, Nov 21): 42 ACCUMULATE / 65 WATCH /
@@ -2534,6 +2577,14 @@ ACCUMULATE-eligible. No quota was added (a forced quota caused the Sept verdict/
   to the oneshot prompt (see the comment in `generate_summary`), so the prompt in
   `weekly_macro.py` is what drives the weekly briefing; `Atlas_SOUL.md` carries the same
   guidance for consistency. Mock-tested: the YAML and the full Fed text now reach the prompt.
+
+- ✅ **Jansky's `SOUL.md` brought up to date** (`Jansky_SOUL.md`, lives in the Jansky profile, not
+  the repo): 21 passes (4-19 are the 16 sector passes, 20 synthesis, 21 trade review; split sectors
+  arrive as "PART k of n"); a Pipeline Design Decision that SEC XBRL `companyfacts` lags the filings
+  (known upstream lag, not a failed updater); and "Rating Methodology (In Development)" replaced by
+  the shipped methodology (explicit verdict definitions, legal risk by Materiality line, Jansky must
+  not flag ACCUMULATE on a High-severity name whose Materiality is Immaterial or Manageable, and
+  still must not comment on the verdict distribution or recommend prompt changes).
 
 ### Resolved Issues (November 14, 2026 — Jansky's 11/14 review)
 
