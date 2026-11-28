@@ -2506,6 +2506,19 @@ HUM, INTC, RIO, VST) or AVOID (FLUT, VALE), for non-legal reasons stated in thei
   $165.05 on Nov 23. yfinance `.info` and `history()` agree on closes (checked for 7 tickers), so
   the "`.info` basis mismatch" suspicion was wrong. Design gap noted: a pitch is evaluated on the
   Saturday price and fills at the settle-time price, with no price-drift check.
+- ✅ **Jansky dashboard badges were always FLAG for Nova and Jupiter** (`jansky_review.py`). Causes: (1)
+  `build_report` counted Nova records with no date as 9999 days old, so every intentionally blank legal
+  or earnings record made Nova "stale"; (2) any Python note on any ticker (loose stale wording, missing
+  NOVA_FLAG_DATA line, a 90-day-old legal record) flagged the whole sector. Atlas and Mercury could
+  never flag, because their badge was only "did the pass return text". Now:
+  `apply_flag_policy()` gives a badge or an attention entry only for hard problems (missing or empty
+  summary, no parseable verdict, stale wording plus genuinely stale Nova earnings, needs_research with no
+  legal record); soft notes stay in the report JSON (`flags`) and in Jansky's prompt. Nova FLAGs only for
+  dated stale earnings, missing earnings, or legal older than `legal_stale_days`, now 180 (was 90; matches
+  "3-month-old legal is fine, re-run on a new legal event"). Jansky's per-ticker OK/FLAG prompt now says
+  to FLAG only what could change a verdict or trade. The High/Critical Legal Risk box is removed from the
+  tab. `rerender_jansky.py` re-renders the saved report with the current policy without re-running Jansky.
+  `Jansky_SOUL.md`: legal staleness is >180 days and never a reason to recommend a refresh before that.
 - ⚠️ **Open: Jansky pass 21 decision parse (Nov 28)** printed "8 of 9 decisions, rest PENDING" and
   listed VDE twice. `jansky_trade_feedback.json` is keyed by ticker, so a duplicate collapses to one
   entry. Pending: find which pitch was not decided and why VDE appears twice.

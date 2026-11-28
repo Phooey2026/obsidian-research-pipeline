@@ -74,7 +74,7 @@ def load_config() -> dict:
         "trade_limits": {"min_trade_dollars": 250000, "max_trade_dollars": 1000000},
         "position_limits": {"max_etf_position_pct": 15.0, "max_equity_position_pct": 10.0},
         "cash_floor": {"min_cash_pct": 10.0},
-        "staleness_thresholds": {"earnings_stale_days": 180, "legal_stale_days": 90},
+        "staleness_thresholds": {"earnings_stale_days": 180, "legal_stale_days": 180},
         "trade_feedback": {"feedback_persist_weeks": 2},
         "fragment_dir": "fragments",
     }
@@ -90,7 +90,7 @@ _config = load_config()
 
 # Stale data thresholds from config
 EARNINGS_STALE_DAYS = _config.get("staleness_thresholds", {}).get("earnings_stale_days", 180)
-LEGAL_STALE_DAYS    = _config.get("staleness_thresholds", {}).get("legal_stale_days", 90)
+LEGAL_STALE_DAYS    = _config.get("staleness_thresholds", {}).get("legal_stale_days", 180)  # was 90 until Nov 28, 2026
 
 # Section extraction: grab from "## 8." through end of summary
 SECTION_START_PATTERN = re.compile(r'(## 8\.|##8\.)', re.IGNORECASE)
@@ -194,6 +194,66 @@ def _earnings_recently_attempted(earnings: dict, window_days: int = 7) -> bool:
     if last_result == "no_new_data_found":
         return days <= NOVA_NO_DATA_RETRY_DAYS
     return days <= window_days
+
+# ─── Flag policy (Nov 28, 2026) ───────────────────────────────────────────────
+# The dashboard badges used to turn FLAG on almost anything, so Nova and Jupiter showed FLAG every
+# week. Two causes: (1) Nova counted records with NO date as 9999 days old, so every intentionally
+# blank legal/earnings record made it "stale"; (2) any Python note on any ticker (loose stale-data
+# wording, a missing NOVA_FLAG_DATA line, a 90-day-old legal record) flagged the whole sector.
+# Now a badge/attention entry needs a HARD problem; the soft notes still go to Jansky's prompt
+# and stay in the report JSON ("flags"), they just do not raise a badge.
+HARD_FLAG_PREFIXES = (
+    "MISSING FROM RESEARCH JSON",
+    "EMPTY SUMMARY",
+    "MISSING VERDICT",
+    "NO PARSEABLE",
+    "STALE DATA DETECTED",                                        # stale wording AND stale Nova earnings
+    "Jupiter flagged needs_research=true but Nova has no legal",  # asked for legal, none on file
+)
+
+
+def _is_hard_flag(flag) -> bool:
+    return str(flag).startswith(HARD_FLAG_PREFIXES)
+
+
+def apply_flag_policy(report: dict, nova: dict) -> dict:
+    """Recompute badges and the attention list from the stored flags. Idempotent; also used by
+    rerender_jansky.py to re-render an existing report without re-running Jansky."""
+    reviews = report.setdefault("agent_reviews", {})
+    attention = set()
+    for sd in reviews.get("jupiter", {}).get("by_sector", {}).values():
+        hard = {}
+        for tk, fl in (sd.get("flags") or {}).items():
+            keep = [f for f in (fl if isinstance(fl, list) else [fl]) if _is_hard_flag(f)]
+            if keep:
+                hard[tk] = keep
+        status = "FLAG" if hard else "OK"
+        if any("MISSING VERDICT" in str(f) for fl in hard.values() for f in fl):
+            status = "CRITICAL"
+        sd["status"] = status
+        sd["hard_flags"] = hard
+        sd["tickers_needing_attention"] = sorted(hard)
+        attention.update(hard)
+
+    stale_earn, missing_earn, stale_leg = [], [], []
+    for tk, r in (nova or {}).items():
+        e = r.get("earnings", {}) or {}
+        cd = e.get("call_date", "")
+        if not cd:
+            missing_earn.append(tk)
+        elif _days_ago(cd) > EARNINGS_STALE_DAYS and not _earnings_recently_attempted(e):
+            stale_earn.append(tk)
+        ld = (r.get("legal", {}) or {}).get("research_date", "")
+        if ld and _days_ago(ld) > LEGAL_STALE_DAYS:      # a blank legal record is intentional, never stale
+            stale_leg.append(tk)
+    nv = reviews.setdefault("nova", {})
+    nv["stale_earnings"] = stale_earn
+    nv["missing_earnings"] = missing_earn
+    nv["stale_legal"] = stale_leg
+    nv["status"] = "FLAG" if (stale_earn or missing_earn or stale_leg) else "OK"
+    report["tickers_needing_attention"] = sorted(attention)
+    return report
+
 
 def _find_latest_file(prefix: str, directory: str) -> str | None:
     """Find the most recent file matching prefix_*.json in directory."""
@@ -913,6 +973,11 @@ Your review priorities:
 5. AUTOMATED FLAGS — address any ⚠ AUTO-FLAGS above with specific guidance.
 
 Rate each ticker briefly (ONE LINE: ticker + OK / FLAG + one-sentence note).
+Use FLAG only for a problem that could change that ticker's verdict or a trade decision:
+a verdict its own narrative contradicts, a missing verdict, a figure Jupiter relied on that
+is wrong or cannot be reconciled, or data that is genuinely stale (not merely old but still
+adequate). Everything else (wording, minor gaps, an item Jupiter already handled or
+excluded, template quirks) is OK with a short note. Most tickers should be OK.
 Then provide a 3-5 sentence sector summary.
 
 Do NOT re-summarize what Jupiter wrote. Focus on quality assessment.
@@ -1871,6 +1936,7 @@ def build_report(pass_notes: dict, python_flags: dict,
         },
     }
 
+    apply_flag_policy(report, nova)
     return report
 
 # ─── Dashboard Fragment Builder ───────────────────────────────────────────────
@@ -2086,8 +2152,6 @@ def build_dashboard_fragment(report: dict, run_date: str) -> str:
         <!-- Stale earnings -->
         {'<div style="background:#f59e0b11;border:1px solid #f59e0b44;border-radius:6px;padding:16px;margin-bottom:12px;"><div style="font-size:11px;text-transform:uppercase;letter-spacing:1.5px;color:#f59e0b;margin-bottom:10px;">⚠ Stale Earnings Records</div>' + ''.join(f'<div style="font-size:12px;color:#f59e0b;padding:2px 0;">{t}</div>' for t in stale_earn[:15]) + '</div>' if stale_earn else ''}
 
-        <!-- High risk -->
-        {'<div style="background:#ef444411;border:1px solid #ef444444;border-radius:6px;padding:16px;"><div style="font-size:11px;text-transform:uppercase;letter-spacing:1.5px;color:#ef4444;margin-bottom:10px;">🔴 High/Critical Legal Risk</div>' + ''.join(f'<div style="font-size:12px;color:#ef4444;padding:2px 0;">{t}</div>' for t in high_risk[:30]) + '</div>' if high_risk else ''}
       </div>
 
     </div>
