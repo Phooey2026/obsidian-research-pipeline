@@ -28,6 +28,12 @@ from starlette.middleware.cors import CORSMiddleware
 
 logger = logging.getLogger(__name__)
 
+# httpx logs every request URL at INFO, and several APIs here take the key in the
+# query string (FRED, EIA, USDA NASS...), so INFO logging leaks keys into the
+# terminal and the journal. Keep these two at WARNING.
+for _noisy in ("httpx", "httpcore"):
+    logging.getLogger(_noisy).setLevel(logging.WARNING)
+
 TOOL_CALL_LOG_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
     "tool_calls.log.json"

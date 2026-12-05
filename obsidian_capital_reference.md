@@ -2471,6 +2471,53 @@ were confirmed against real output; the rest were tested with mocks.
 - ✅ **`diag_xbrl.py` could only show a fixed concept list** — `--scan`,
   `+Concept`.
 
+### Changes (December 5, 2026 — second materiality run; winter wheat year tag; key hygiene)
+
+Verdicts 59 ACCUMULATE / 61 WATCH / 8 AVOID (Nov 28: 59 / 64 / 5). Materiality: Immaterial 78,
+Manageable 49, Material 1. FLUT is the first Material rating and is AVOID. High-legal names: 9 of 23
+are ACCUMULATE (Nov 28: 15 of 24); the 7 that moved to WATCH did so for non-legal reasons in their
+summaries. AMGN dropped off the High list (probably a Nova re-run; not checked). Jansky approved 7 of
+8 pitches (8 of 8 decisions parsed, no duplicates); settled at the Dec 4 close, cash $30.10M (15.9%),
+portfolio $189.49M.
+
+- ✅ **UNH NEW $500,000 rejected by Jansky**: legal exposure (DOJ False Claims Act matter) sits on the
+  same Medicare Advantage business as the thesis, no Nova record was cited for a new position, and the
+  chart failed Jupiter's own standard. Left as rejected.
+- ✅ **Weekly pitch cap, as the code reads** (`select_weekly_pitches` in `sector_ranking.py`): buys and
+  reductions have separate caps (`max_weekly_pitches`, default 7; `max_weekly_reductions`). Ranking is
+  `_pitch_score`: conviction score, +1.5 for a buy on an ACCUMULATE name, -0.5 for a buy on a WATCH
+  name, plus up to 0.1 from the sector rank score. A buy on a WATCH name needs score >= 9
+  (`watch_buy_min_score`). So the Dec 5 drops (MSFT score 8, C score 7) are explained by score
+  ordering; which filter dropped MSFT was not checked in the log.
+- ✅ **Winter wheat crop progress was reading last season's crop** (`mcp/app4.py`,
+  `get_crop_progress`): it queried NASS with `year=current year`, but winter wheat is filed under its
+  harvest year, so this autumn's ratings are tagged 2027. The fetcher stayed on the 2026-07-05 reading
+  (47% poor/very poor), which Mercury's wheat thesis then used and Jansky flagged HIGH. Now winter
+  wheat queries both years and keeps the newest week: week ending 2026-11-29 is 57% good/excellent,
+  11% poor/very poor. Corn and soybeans stay current-year only. The Dec 5 Mercury report still has the
+  wrong wheat thesis (no wheat trade was pitched).
+- ✅ **API keys no longer printed by `httpx` request logging** (`mcp/app.py`, `app2.py`, `app3.py`,
+  `app4.py`): `httpx` and `httpcore` loggers are set to WARNING. The INFO lines printed the full URL,
+  key included (FRED, EIA, USDA NASS take the key as a query parameter).
+- ✅ **`obsidian_config.json` still overrode `legal_stale_days` with 90** after the Nov 28 default
+  change; set to 180 on the Jetson (the file is git-ignored via `*.json`, so it is not in any commit).
+- ℹ️ Pass 21 duplicate-VDE / "8 of 9" parse problem from Nov 28 did not recur; cause still unidentified.
+
+**Outstanding items**
+- Key-scrubbing helper: `raise_for_status()` (about 30 calls) puts the full URL, key included, in the
+  exception text, and some handlers write it into tool output (for example `NASS UNAVAILABLE — {e}`),
+  which lands in Mercury's research files and the report. Needs a shared function that strips
+  `key=...` from error strings. Jay will rotate the keys (USDA, FRED, EIA) later.
+- VDE collision and an ETF-pitch guard (Jupiter's pitch prompt shows ETFs; collision-safe approvals).
+- Optional price-drift guard in settlement.
+- Event-driven Nova legal re-runs: CRM, PKG, INTC, YUM.
+- Mercury: retire or source the stale EZ/Japan/UK money aggregates (2023-11 vintage) and the Baltic Dry
+  scrape; Jansky asked for both.
+- Jansky data-quality items not yet chased: FINRA short-interest and insider feeds (ALL, DLR, C, META,
+  ADSK), MSFT docket date, five FCF reconciliation conflicts, VALE balance sheet, WELL earnings record,
+  COST trim-versus-WATCH label.
+- Jansky Telegram bot on Shogun may need the new OpenRouter key.
+
 ### Changes (November 28, 2026 — first run on the materiality prompt; settle at the weekend close)
 
 First Saturday run with the Nov 23 Jupiter prompt (`d8c3466`). Verdicts went from 42 ACCUMULATE /

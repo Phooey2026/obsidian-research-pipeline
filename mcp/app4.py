@@ -61,6 +61,12 @@ from starlette.middleware.cors import CORSMiddleware
 
 logger = logging.getLogger(__name__)
 
+# httpx logs every request URL at INFO, and several APIs here take the key in the
+# query string (FRED, EIA, USDA NASS...), so INFO logging leaks keys into the
+# terminal and the journal. Keep these two at WARNING.
+for _noisy in ("httpx", "httpcore"):
+    logging.getLogger(_noisy).setLevel(logging.WARNING)
+
 
 def _load_dotenv(path: str) -> None:
     """Load KEY=VALUE pairs from a .env file into os.environ if missing."""
@@ -2041,14 +2047,23 @@ async def get_crop_progress() -> str:
         async with httpx.AsyncClient(timeout=25) as client:
             for label, extra, stat in crops_progress:
                 try:
-                    items = await _nass_query(
-                        client,
-                        statisticcat_desc=stat,
-                        agg_level_desc="NATIONAL",
-                        freq_desc="WEEKLY",
-                        year=str(datetime.now().year),
-                        **extra,
-                    )
+                    # Winter wheat is filed under its HARVEST year: fall ratings of the
+                    # crop planted this autumn carry next year's tag. Query both years
+                    # and keep the newest week (the current-year-only query was stuck
+                    # on last season's July reading all winter).
+                    years = [datetime.now().year]
+                    if extra.get("class_desc") == "WINTER":
+                        years.append(datetime.now().year + 1)
+                    items = []
+                    for yr in years:
+                        items += await _nass_query(
+                            client,
+                            statisticcat_desc=stat,
+                            agg_level_desc="NATIONAL",
+                            freq_desc="WEEKLY",
+                            year=str(yr),
+                            **extra,
+                        )
                     items = [i for i in items if i.get("week_ending") and _nass_val(i) is not None]
                     if not items:
                         lines.append(f"{label} — {stat}: no NASS rows for {datetime.now().year} "
