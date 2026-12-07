@@ -255,6 +255,21 @@ def apply_flag_policy(report: dict, nova: dict) -> dict:
     return report
 
 
+def _jansky_model() -> str:
+    """Model of the default Hermes profile (the one `jansky` runs on), read from
+    `hermes profile list`. model_used used to be a hardcoded string and went stale
+    (it said deepseek while the default profile ran z-ai/glm-5.3-flash)."""
+    try:
+        out = subprocess.run(["hermes", "profile", "list"], capture_output=True,
+                             text=True, timeout=15).stdout
+        m = re.search(r"^\W*default\s+(\S+)", out, re.M)
+        if m:
+            return m.group(1)
+    except Exception:
+        pass
+    return "unknown (see: hermes profile list)"
+
+
 def _find_latest_file(prefix: str, directory: str) -> str | None:
     """Find the most recent file matching prefix_*.json in directory."""
     try:
@@ -1899,7 +1914,7 @@ def build_report(pass_notes: dict, python_flags: dict,
         "run_date":          _today(),
         "generated_at":      datetime.datetime.now().isoformat(),
         "research_source":   os.path.basename(data.get("research_path", "unknown")),
-        "model_used":        "deepseek/deepseek-chat-v4-flash",
+        "model_used":        _jansky_model(),
         "overall_posture":   posture,
         "executive_summary": exec_summary,
         "agent_reviews": {

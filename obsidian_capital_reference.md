@@ -2510,7 +2510,6 @@ portfolio $189.49M.
   `key=...` from error strings. Jay will rotate the keys (USDA, FRED, EIA) later.
 - VDE collision and an ETF-pitch guard (Jupiter's pitch prompt shows ETFs; collision-safe approvals).
 - Optional price-drift guard in settlement.
-- Event-driven Nova legal re-runs: CRM, PKG, INTC, YUM.
 - Mercury: retire or source the stale EZ/Japan/UK money aggregates (2023-11 vintage) and the Baltic Dry
   scrape; Jansky asked for both.
 - Jansky data-quality items not yet chased: FINRA short-interest and insider feeds (ALL, DLR, C, META,
