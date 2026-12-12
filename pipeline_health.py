@@ -22,6 +22,7 @@ Run manually or add to pipeline after jansky_review.py:
 import json
 import os
 import datetime
+import sys
 import yaml
 import re
 
@@ -35,7 +36,7 @@ def _load_config() -> dict:
     """Load obsidian_config.json for pipeline-wide constants."""
     config_path = os.path.join(BASE_DIR, "obsidian_config.json")
     defaults = {
-        "staleness_thresholds": {"earnings_stale_days": 180, "legal_stale_days": 90},
+        "staleness_thresholds": {"earnings_stale_days": 180, "legal_stale_days": 180},
         "summary_quality":      {"min_summary_chars": 2000},
     }
     if not os.path.exists(config_path):
@@ -48,7 +49,7 @@ def _load_config() -> dict:
 
 _config = _load_config()
 EARNINGS_STALE_DAYS = _config.get("staleness_thresholds", {}).get("earnings_stale_days", 180)
-LEGAL_STALE_DAYS    = _config.get("staleness_thresholds", {}).get("legal_stale_days", 90)
+LEGAL_STALE_DAYS    = _config.get("staleness_thresholds", {}).get("legal_stale_days", 180)
 MIN_SUMMARY_CHARS   = _config.get("summary_quality", {}).get("min_summary_chars", 2000)
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -69,6 +70,10 @@ def _days_ago(date_str: str) -> int:
 # Sept 2026: must mirror nova_earnings_call.py's own NO_DATA_RETRY_DAYS
 # constant. See _earnings_recently_attempted() below.
 NOVA_NO_DATA_RETRY_DAYS = 30
+
+# Dec 12 2026: at most this many stale Nova names go into the suggested run commands per week
+# (oldest first). Records cluster by research date, so a whole batch can expire in one week.
+NOVA_WEEKLY_CAP = 10
 
 def _earnings_recently_attempted(earnings: dict, window_days: int = 7) -> bool:
     """True if a re-run of nova_earnings_call.py on this ticker right now
@@ -328,6 +333,7 @@ def check_nova() -> dict:
     ages_earnings    = []
     ages_legal       = []
     stale_legal      = []
+    stale_legal_ages = []     # (age, ticker) for the capped, oldest-first run command
 
     for ticker, record in nova.items():
         # Earnings
@@ -367,6 +373,7 @@ def check_nova() -> dict:
             ages_legal.append(age)
             if age > LEGAL_STALE_DAYS:
                 stale_legal.append(f"{ticker}({age}d)")
+                stale_legal_ages.append((age, ticker))
 
         risk = legal.get("risk_level", "")
         if risk in ("Critical", "High"):
@@ -421,6 +428,26 @@ def check_nova() -> dict:
 
     result["metrics"]["stale_earnings_in_cooldown"] = len(cooldown_earnings)
     result["metrics"]["high_risk_tickers"] = high_risk
+
+    # Ready-to-run commands (Dec 12 2026): oldest first, at most NOVA_WEEKLY_CAP names each.
+    # Blank legal records are never listed: a blank record is intentional.
+    commands = []
+    if stale_legal_ages:
+        ordered = [t for _a, t in sorted(stale_legal_ages, reverse=True)]
+        batch, more = ordered[:NOVA_WEEKLY_CAP], len(ordered) - NOVA_WEEKLY_CAP
+        cmd = "python3 nova_legal.py " + " ".join(batch)
+        if more > 0:
+            cmd += f"    # {more} more stale legal record(s) wait for next week"
+        commands.append(cmd)
+    if stale_earnings:
+        names = [x.split("(")[0] for x in stale_earnings]
+        batch, more = names[:NOVA_WEEKLY_CAP], len(names) - NOVA_WEEKLY_CAP
+        cmd = "python3 nova_earnings_call.py " + " ".join(batch)
+        if more > 0:
+            cmd += f"    # {more} more stale earnings record(s) wait for next week"
+        commands.append(cmd)
+    result["commands"] = commands
+
     if not result["issues"]:
         result["issues"] = ["All checks passed"]
     return result
@@ -638,6 +665,16 @@ def build_health_report(checks: list[dict]) -> tuple[dict, str]:
 
 # ─── Main ─────────────────────────────────────────────────────────────────────
 
+def _print_nova_commands(nova_check: dict) -> None:
+    cmds = nova_check.get("commands", [])
+    if cmds:
+        print("\n  Run these before weekly_research.py so Jupiter sees fresh Nova records:")
+        for c in cmds:
+            print(f"    {c}")
+    else:
+        print("\n  No stale Nova legal or earnings records: nothing to run before Jupiter.")
+
+
 def main():
     stamp    = _stamp()
     run_date = _today()
@@ -645,6 +682,18 @@ def main():
     print(f"\n{'═'*52}")
     print(f"  Pipeline Health Check — {run_date}")
     print(f"{'═'*52}\n")
+
+    # --nova-only (Dec 12 2026): the pre-Jupiter freshness gate. Runs just the Nova staleness
+    # check (the other checks depend on this week's run), prints the commands, saves nothing.
+    if "--nova-only" in sys.argv[1:]:
+        print("  Checking Nova staleness...")
+        nova_check = check_nova()
+        print(f"    {nova_check['status']} — {nova_check['issues'][0][:100]}")
+        for issue in nova_check["issues"][1:]:
+            print(f"    {issue[:200]}")
+        _print_nova_commands(nova_check)
+        print(f"\n{'═'*52}\n")
+        return
 
     checks = []
 
@@ -704,6 +753,12 @@ def main():
         print(f"\n  Action Items ({len(action_items)}):")
         for item in action_items[:10]:
             print(f"    ⚠ {item}")
+
+    nova_cmds = [c for ch in checks for c in ch.get("commands", [])]
+    if nova_cmds:
+        print("\n  Suggested Nova runs:")
+        for c in nova_cmds:
+            print(f"    {c}")
 
     print(f"\n{'═'*52}\n")
 

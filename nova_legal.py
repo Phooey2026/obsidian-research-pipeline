@@ -16,6 +16,11 @@ Usage:
     python3 nova_legal.py --json path.json # use a specific research JSON file
     python3 nova_legal.py --force TICKER [TICKER]  # redo even if the Nova record is current
                                                   # (after an extractor fix, Nov 7 2026)
+    python3 nova_legal.py --dry-run [TICKER ...]   # show who would be researched and why; run nothing
+
+Staleness is legal_stale_days from obsidian_config.json (default 180). A name Jupiter flagged
+whose record is still current is NOT researched: its flag reason is printed with a --force
+suggestion, so a real new legal event is never hidden and you decide (Dec 12 2026).
 
 Run manually after weekly_research.py completes.
 """
@@ -37,7 +42,12 @@ WEBMCP_URL    = "http://localhost:8642/mcp"   # webmcp: get_legal_proceedings (J
 BASE_DIR      = "/home/jay/stock_dashboard"
 DATA_DIR      = f"{BASE_DIR}/data"
 NOVA_JSON     = f"{BASE_DIR}/nova_supplemental.json"
-STALE_DAYS    = 90
+try:
+    from staleness import legal_stale_days as _legal_stale_days   # one definition, from obsidian_config.json
+except Exception:
+    def _legal_stale_days():
+        return 180
+STALE_DAYS    = _legal_stale_days()      # Dec 12 2026: was a hardcoded 90 (config says 180)
 
 # Flag detection: text patterns Jupiter writes when flagging a company.
 # These match against the Legal & Regulatory Risk section of the AI summary.
@@ -508,6 +518,7 @@ def main():
                     if i != idx and i != idx + 1]
 
     force = "--force" in args
+    dry_run = "--dry-run" in args
 
     # Remaining args treated as explicit tickers
     explicit_tickers = [t.upper() for t in args if not t.startswith("--")]
@@ -614,13 +625,30 @@ def main():
             to_research.append((ticker, name, flag_type, flag_detail))
 
     if skipped:
-        print(f"  Skipping {len(skipped)} ticker(s) with current Nova records: "
-              f"{', '.join(skipped)}")
+        print(f"  Skipping {len(skipped)} flagged ticker(s) whose Nova legal record is current "
+              f"(<= {STALE_DAYS} days):")
+        reasons = {t: d for t, _n, _f, d in flagged}
+        for t in skipped:
+            rd = nova_data.get(t.upper(), {}).get("legal", {}).get("research_date", "?")
+            why = "" if explicit_tickers else "  Jupiter: " + str(reasons.get(t, ""))[:220]
+            print(f"    {t}  (record {rd}, {days_since(rd)}d){why}")
+        print(f"  If any of these is a NEW legal event (not just age), run:")
+        print(f"    python3 nova_legal.py --force {' '.join(skipped)}   # or only the ones you choose\n")
     print(f"  Researching {len(to_research)} ticker(s): "
           f"{', '.join(t for t, *_ in to_research)}\n")
 
+    if dry_run:
+        for t, _n, ftype, detail in to_research:
+            rd = nova_data.get(t.upper(), {}).get("legal", {}).get("research_date", "")
+            age = f"record {rd}, {days_since(rd)}d" if rd else "no record"
+            print(f"    would research {t}  [{ftype}; {age}]  {str(detail)[:200]}")
+        print("\n  (dry run: nothing was researched or written)")
+        print(f"{'═'*52}\n")
+        return
+
     if not to_research:
-        print("  ✓ All flagged companies already have current Nova research.")
+        print("  ✓ No flagged company needs a new Nova legal record "
+              "(skipped names are listed above).")
         print(f"{'═'*52}\n")
         return
 

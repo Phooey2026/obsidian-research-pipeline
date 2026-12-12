@@ -248,7 +248,7 @@ Scripts read this file at startup; hardcoded values are deprecated.
   },
   "staleness_thresholds": {
     "earnings_stale_days": 180,
-    "legal_stale_days": 90
+    "legal_stale_days": 180
   },
   "summary_quality": {
     "min_summary_chars": 2000
@@ -433,6 +433,15 @@ python3 searxng_preflight.py     # runs are launched by hand, so this is just st
 #    $199.7M on stale marks vs $189.3M refreshed; Jansky found 10+ stale tickers, QCOM
 #    return +9.9% shown vs -4.5%). Prices only; no trades are settled.
 python3 settle_portfolio.py --skip-settlement
+
+# 0c. Nova freshness gate, BEFORE Jupiter (added Dec 12, 2026). Run it, then run what it prints.
+#    Prints ready-to-run commands for Nova legal records older than legal_stale_days (180) and
+#    for stale earnings, oldest first, at most 10 names each per week (legal records cluster by
+#    date, so a whole batch can expire at once; the rest wait for next week). Blank legal records
+#    are never listed (blank is intentional). Saves nothing; the other checks need this week's run.
+python3 pipeline_health.py --nova-only
+#    then, for example:  python3 nova_legal.py S12 S11 S10     (the line it prints)
+#                        python3 nova_earnings_call.py          (no args: self-gates at 85 days)
 
 # 1. Macro research (Atlas + FRED + Fed Communications)
 python3 weekly_macro.py
@@ -959,8 +968,13 @@ Jupiter call.
 **`nova_legal.py`**
 - Reads latest research JSON, finds tickers with `needs_research: true`
   (from Jupiter's `NOVA_FLAG_DATA` in each ticker's summary)
-- Skips tickers with current Nova legal records (within 90 days)
-- Runs a 6-tool legal pipeline per ticker: **web_item3** (webmcp's `get_legal_proceedings`,
+- Skips tickers with current Nova legal records (within `legal_stale_days` from `obsidian_config.json`,
+  180; one definition shared via `staleness.py`, Dec 12 2026. It was a hardcoded 90 in this file and in
+  `weekly_research.py`, so records 91-180 days old were re-researched and shown to Jupiter as stale.)
+- Default mode is event-driven: Jupiter-flagged names whose record is still current are NOT
+  researched; the script prints Jupiter's flag reason for each and suggests `--force` (show and suggest).
+  Stale records are refreshed by the pre-Jupiter gate (`pipeline_health.py --nova-only`, step 0c).
+- `--dry-run` lists who would be researched and why, without running anything or writing.- Runs a 6-tool legal pipeline per ticker: **web_item3** (webmcp's `get_legal_proceedings`,
   Nov 7 2026 — Jupiter's extractor, which follows Item 3 to the note / MD&A section it points
   at), deep_sec (novamcp's separate `get_legal_proceedings_deep`), news, court, sec_enforce,
   doj. When web_item3 extracted text, Nova's synthesis reads it first (up to 7,000 chars),
@@ -1328,6 +1342,8 @@ Jupiter call.
 - Freshness check now includes: `trade_decisions.json`,
   `jansky_trade_feedback.json`
 - Outputs: `pipeline_health.json`, `pipeline_health.md`
+- `--nova-only` (Dec 12 2026): runs only the Nova staleness check, saves nothing, prints
+  `python3 nova_legal.py A B C ...` (and `nova_earnings_call.py`) with at most 10 names, oldest first
 - Run before and after Sunday pipeline
 - **Not yet updated (Aug 2026) to reflect Nova earnings coverage now
   being intentionally partial** — worth checking whether its Nova
@@ -2484,7 +2500,7 @@ portfolio $189.49M.
   same Medicare Advantage business as the thesis, no Nova record was cited for a new position, and the
   chart failed Jupiter's own standard. Left as rejected.
 - ✅ **Weekly pitch cap, as the code reads** (`select_weekly_pitches` in `sector_ranking.py`): buys and
-  reductions have separate caps (`max_weekly_pitches`, default 7; `max_weekly_reductions`). Ranking is
+  reductions have separate caps (`max_weekly_pitches`, Jay's value 5, code default 7; `max_weekly_reductions`, same as the buy cap when absent). Ranking is
   `_pitch_score`: conviction score, +1.5 for a buy on an ACCUMULATE name, -0.5 for a buy on a WATCH
   name, plus up to 0.1 from the sector rank score. A buy on a WATCH name needs score >= 9
   (`watch_buy_min_score`). So the Dec 5 drops (MSFT score 8, C score 7) are explained by score
@@ -2501,6 +2517,12 @@ portfolio $189.49M.
   key included (FRED, EIA, USDA NASS take the key as a query parameter).
 - ✅ **`obsidian_config.json` still overrode `legal_stale_days` with 90** after the Nov 28 default
   change; set to 180 on the Jetson (the file is git-ignored via `*.json`, so it is not in any commit).
+- ✅ **Nova freshness (Dec 12)**: `legal_stale_days` is now read from `obsidian_config.json` by
+  `nova_legal.py`, `weekly_research.py` (including the "over N days old" text in Jupiter's stale note)
+  and `pipeline_health.py` (fallback 180) through the new `staleness.py`. Added the pre-Jupiter gate
+  `pipeline_health.py --nova-only` (run-order step 0c, capped at 10 names a week, oldest first) and
+  `nova_legal.py --dry-run`. Default `nova_legal.py` stays event-only: flagged names with current
+  records are listed with Jupiter's reason and a `--force` suggestion. Earnings logic unchanged.
 - ℹ️ Pass 21 duplicate-VDE / "8 of 9" parse problem from Nov 28 did not recur; cause still unidentified.
 
 **Outstanding items**

@@ -346,8 +346,18 @@ EARNINGS_WARN_DAYS = 120
 EARNINGS_DROP_DAYS = 365
 
 
-def _nova_is_current(rec: dict, section: str, stale_days: int = 90) -> bool:
-    """Return True if a nova record section (legal/earnings) is within stale_days."""
+try:
+    from staleness import legal_stale_days as _legal_stale_days   # obsidian_config.json legal_stale_days
+except Exception:
+    def _legal_stale_days():
+        return 180
+
+
+def _nova_is_current(rec: dict, section: str, stale_days: int = None) -> bool:
+    """Return True if a nova record section (legal/earnings) is within stale_days
+    (default: legal_stale_days from obsidian_config.json; Dec 12 2026, was a hardcoded 90)."""
+    if stale_days is None:
+        stale_days = _legal_stale_days()
     sub = rec.get(section, {})
     rd  = sub.get("research_date", "")
     if not rd:
@@ -419,7 +429,7 @@ def _build_nova_preamble(ticker: str, nova_data: dict) -> str:
         sections.append(
             f"⚖ NOVA LEGAL RESEARCH  (researched {rd} — DATA IS NOW STALE)\n"
             f"Nova previously researched this company's legal profile. "
-            f"The data is over 90 days old and has been queued for refresh. "
+            f"The data is over {_legal_stale_days()} days old and has been queued for refresh. "
             f"Prior risk level: {legal.get('risk_level', 'Unknown')}. "
             f"Weight this information accordingly."
         )
