@@ -389,6 +389,98 @@ async def extract(
 
     return result
 
+# ─── Financial-currency guard (Dec 19 2026) ──────────────────────────────────────
+# NVO's price and EPS are USD but Yahoo reports revenue, FCF, cash and debt in DKK, so
+# Price/Sales (0.51x), Price/FCF (3.9x) and the EV ratios came out 6.5x too cheap and
+# Jupiter treated them as real. When financialCurrency differs from the price currency we
+# TEST which currency the figures are really in (net income implied by revenue x margin
+# vs EPS x shares) before converting: Yahoo also labels some USD reporters (VALE)
+# with another currency, and converting those would break good data.
+_FX_CACHE = {}
+
+
+def _fx_rate(fin: str, cur: str):
+    """Units of `cur` per 1 unit of `fin` (Yahoo pair like DKKUSD=X), cached per run."""
+    key = (fin, cur)
+    if key in _FX_CACHE:
+        return _FX_CACHE[key]
+    rate = None
+    try:
+        import yfinance as yf
+        h = yf.Ticker(f"{fin}{cur}=X").history(period="5d")["Close"].dropna()
+        if len(h):
+            rate = float(h.iloc[-1])
+    except Exception:
+        rate = None
+    _FX_CACHE[key] = rate
+    return rate
+
+
+_FIN_MONEY_KEYS = ("totalRevenue", "freeCashflow", "operatingCashflow", "totalCash",
+                   "totalDebt", "ebitda", "grossProfits", "netIncomeToCommon")
+
+
+def _normalize_financial_currency(info: dict):
+    """Returns (info, note). note is "" when nothing needed doing; otherwise one line for
+    the data pack saying what was converted, left alone, or could not be verified.
+
+    Two independent tests say which currency the financial figures are in. Each yields a
+    ratio that is about FX if the figures are in `fin` and about 1 if they are in `cur`:
+      NI test:     (revenue x profit margin) / (EPS x shares)        (fragile: TTM, one-offs)
+      equity test: (debt / (debt-to-equity)) / (market cap / P/B)    (VALE needed this one)
+    Convert only when at least one test says `fin` and none says `cur`."""
+    fin, cur = info.get("financialCurrency"), info.get("currency")
+    if not fin or not cur or fin == cur:
+        return info, ""
+    num = lambda x: isinstance(x, (int, float)) and x == x and x != 0
+    mc = info.get("marketCap")
+    px = info.get("currentPrice") or info.get("regularMarketPrice")
+    ratios = []
+    try:
+        rev, pm, eps = info.get("totalRevenue"), info.get("profitMargins"), info.get("trailingEps")
+        if all(num(x) for x in (rev, pm, eps, mc, px)):
+            ratios.append((rev * pm) / (eps * (mc / px)))
+        debt, de, pb = info.get("totalDebt"), info.get("debtToEquity"), info.get("priceToBook")
+        if all(num(x) for x in (debt, de, pb, mc)):
+            ratios.append((debt / (de / 100.0)) / (mc / pb))
+    except Exception:
+        ratios = []
+    unverified = (f"WARNING: Yahoo reports financials in {fin} but the price is in {cur}; could not "
+                  f"verify which currency revenue, FCF and EV use, so treat Price/Sales, Price/FCF "
+                  f"and the EV ratios as unverified.")
+    if not ratios:
+        return info, unverified
+    fx = _fx_rate(fin, cur)
+    if not fx:
+        return info, (f"WARNING: Yahoo reports financials in {fin} but the price is in {cur}, and the "
+                      f"{fin}{cur}=X rate was unavailable; treat revenue, FCF, EV, Price/Sales and "
+                      f"Price/FCF as unverified.")
+    votes_fin = sum(1 for r in ratios if abs(r * fx - 1) <= 0.30)
+    votes_cur = sum(1 for r in ratios if abs(r * fx - 1) > 0.30 and abs(r - 1) <= 0.30)
+    if votes_fin and not votes_cur:
+        out = dict(info)
+        for k in _FIN_MONEY_KEYS:
+            if isinstance(out.get(k), (int, float)):
+                out[k] = out[k] * fx
+        rev_c, debt_c, cash_c, ebitda = out.get("totalRevenue"), out.get("totalDebt"), out.get("totalCash"), out.get("ebitda")
+        if rev_c:
+            out["priceToSalesTrailing12Months"] = mc / rev_c
+        if isinstance(debt_c, (int, float)) and isinstance(cash_c, (int, float)) and mc:
+            ev = mc + debt_c - cash_c
+            out["enterpriseValue"] = ev
+            if rev_c:
+                out["enterpriseToRevenue"] = ev / rev_c
+            out["enterpriseToEbitda"] = (ev / ebitda) if isinstance(ebitda, (int, float)) and ebitda > 0 else None
+        out["pegRatio"] = None                  # Yahoo's PEG cannot be re-derived here
+        return out, (f"Financials converted {fin}->{cur} at {fx:.4f} (Yahoo {fin}{cur}=X); "
+                     f"Price/Sales, Price/FCF and EV ratios recomputed; PEG withheld (not verifiable).")
+    if votes_cur and not votes_fin:
+        return info, (f"Note: Yahoo labels financials as {fin} but the figures are consistent with {cur}; "
+                      f"not converted.")
+    return info, (f"WARNING: Yahoo reports financials in {fin} but the price is in {cur}, and the tests "
+                  f"disagree or match neither; treat revenue, FCF, EV, Price/Sales and Price/FCF as unverified.")
+
+
 @mcp.tool()
 def get_stock_prices(ticker: str, period: str = "1mo") -> str:
     """Fetch recent stock closing prices from Yahoo Finance.
@@ -421,6 +513,7 @@ def get_stock_info(ticker: str) -> str:
     try:
         import yfinance as yf
         info = yf.Ticker(ticker.upper()).info
+        info, _ccy_note = _normalize_financial_currency(info)
         def fmt(val, prefix="", suffix="", billions=False):
             if val is None:
                 return "N/A"
@@ -478,6 +571,7 @@ def get_stock_info(ticker: str) -> str:
             f"Recommendation:    {info.get('recommendationKey', 'N/A').upper()}\n"
             f"Revenue (TTM):     {fmt(info.get('totalRevenue'), billions=True)}\n"
             f"Profit Margin:     {fmt(info.get('profitMargins') * 100 if info.get('profitMargins') is not None else None, suffix='%')}\n"
+            + (f"Currency note:     {_ccy_note}\n" if _ccy_note else "")
         )
     except Exception as e:
         return f"Error fetching info for {ticker}: {str(e)}"
@@ -605,6 +699,7 @@ def get_fundamentals(ticker: str) -> str:
         import yfinance as yf
         t = yf.Ticker(ticker.upper())
         info = t.info
+        info, _ccy_note = _normalize_financial_currency(info)
 
         def fmt(val, prefix="", suffix="", decimals=2, billions=False, pct=False):
             if val is None:
@@ -655,6 +750,8 @@ def get_fundamentals(ticker: str) -> str:
             cash_note = f"  (SEC XBRL, as of {_xb['cash'][1]})"
 
         lines = [f"=== {ticker.upper()} Extended Fundamentals ===\n"]
+        if _ccy_note:
+            lines.append(f"  Currency note: {_ccy_note}\n")
 
         lines.append("── Valuation Multiples ──")
         lines.append(f"  PEG Ratio:         {fmt(info.get('pegRatio'), decimals=2)}")
@@ -1045,6 +1142,7 @@ def get_earnings(ticker: str) -> str:
 
         t = yf.Ticker(ticker.upper())
         info = t.info
+        info, _ccy_note = _normalize_financial_currency(info)
 
         # Next earnings date
         # Oct 2026: yfinance's earningsTimestamp is often the LAST report
@@ -1217,6 +1315,8 @@ def get_earnings(ticker: str) -> str:
         lines.append(f"  EPS (Forward):    ${info.get('forwardEps', 'N/A')}")
         lines.append(f"  Revenue (TTM):    ${info.get('totalRevenue', 0)/1e9:.2f}B"
                     if info.get('totalRevenue') else "  Revenue (TTM):    N/A")
+        if _ccy_note:
+            lines.append(f"  Currency note:    {_ccy_note} (the annual revenue trend above is NOT converted)")
         # Oct 2026: Yahoo returns growth and margin as raw RATIOS (0.608 means
         # 60.8%). Printed bare, the analyst read "Revenue Growth: 3.793" as
         # 3.8% when it is 379%. Always show percentages, label the basis, and
