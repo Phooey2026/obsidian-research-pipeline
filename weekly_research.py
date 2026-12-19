@@ -1274,6 +1274,7 @@ def generate_dashboard(all_results: list, run_date: str,
     font-weight: 500;
     color: #fff;
   }}
+  .metric-value.ma   {{ font-size: 15px; white-space: nowrap; }}  /* short MA label, one line */
   .metric-value.up   {{ color: var(--up); }}
   .metric-value.down {{ color: var(--down); }}
   .metric-value.buy  {{ color: var(--accent); }}
@@ -1806,6 +1807,18 @@ function buildPanel(c, s) {{
     return '';
   }}
 
+  // MA signal short label for the dashboard tile (Dec 19 2026). The full text
+  // (cross date, structure, price vs MAs) stays in the data and in section 5.
+  function maLabel(sig) {{
+    if (!sig) return 'N/A';
+    const s = String(sig);
+    if (/GOLDEN/i.test(s)) return 'Golden Cross';
+    if (/DEATH/i.test(s))  return 'Death Cross';
+    const m = s.match(/50D\\s+(above|below)\\s+200D/i);
+    if (m) return '50D ' + m[1].toLowerCase() + ' 200D';
+    return s.length > 20 ? s.slice(0, 19) + '\\u2026' : s;
+  }}
+
   // Drawdown color
   function ddColor(dd) {{
     const v = parseFloat(dd);
@@ -1878,7 +1891,7 @@ function buildPanel(c, s) {{
       </div>
       <div class="metric">
         <div class="metric-label">MA Signal</div>
-        <div class="metric-value ${{maColor(c.ma_signal)}}">${{c.ma_signal}}</div>
+        <div class="metric-value ma ${{maColor(c.ma_signal)}}" title="${{String(c.ma_signal).replace(/"/g, '')}}">${{maLabel(c.ma_signal)}}</div>
       </div>
       <div class="metric">
         <div class="metric-label">vs 50D MA</div>

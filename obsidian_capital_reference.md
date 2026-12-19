@@ -547,6 +547,11 @@ Jupiter and Mercury pitch trade recommendations to Jansky each week.
   `max_weekly_reductions` reductions by `_pitch_score`. Before, reductions
   competed with buys for the same slots (Oct 31 replay: PLD's reduction took a
   buy slot).
+- **Exact ties (Dec 19, 2026, `_pitch_key`):** ties used to fall to input order, which is sector
+  order (Dec 19: CAT, CBRE, TJX and MSFT all scored identically; MSFT and TJX lost only because Mag7 and
+  Retail come last). Now: (1) pitch score; (2) a **buy prefers the smaller existing position**
+  (`NEW_POSITION` counts as 0) and a **reduction prefers the larger one**, from the Neptune holdings'
+  `market_value`; (3) ticker, so the result is deterministic. The cash-floor drop uses the same order.
 - A buy on an **AVOID**-verdict name is dropped ("buy on an AVOID-verdict
   name"); a reduction on an **ACCUMULATE**-verdict name is dropped. WATCH names
   may still carry sell pitches (accepted for now — a "WATCH-TRIM" qualifier is
@@ -2523,6 +2528,11 @@ portfolio $189.49M.
   `pipeline_health.py --nova-only` (run-order step 0c, capped at 10 names a week, oldest first) and
   `nova_legal.py --dry-run`. Default `nova_legal.py` stays event-only: flagged names with current
   records are listed with Jupiter's reason and a `--force` suggestion. Earnings logic unchanged.
+- ✅ **Dec 19 (Jupiter run review):** the Delta Tracker's `MA FLIP` compared the whole MA Signal string
+  (price-vs-MAs suffix and "N sessions ago" included), so 5 of 5 flags on Dec 19 were false. It now
+  compares the 50D/200D structure only (`_ma_state` in `sector_ranking.py`). The dashboard's MA Signal tile
+  shows a short label (Golden Cross / Death Cross / 50D above or below 200D, full text on hover; display
+  only). Pitch-cap exact ties now use position weight (see the pitch cap section).
 - ℹ️ Pass 21 duplicate-VDE / "8 of 9" parse problem from Nov 28 did not recur; cause still unidentified.
 
 **Outstanding items**

@@ -416,6 +416,18 @@ will break JSON parsing entirely.
 
 
 # ─── Weekly pitch cap ─────────────────────────────────────────────────────────
+def _ma_state(sig) -> str | None:
+    """50D vs 200D structure from the MA Signal text: 'above' (Golden Cross, 50D above
+    200D) or 'below' (Death Cross, 50D below 200D); None if it cannot be read."""
+    t = str(sig or "").upper()
+    if "GOLDEN" in t:
+        return "above"
+    if "DEATH" in t:
+        return "below"
+    m = re.search(r"50D\s+(ABOVE|BELOW)\s+200D", t)
+    return m.group(1).lower() if m else None
+
+
 def _pitch_score(trade: dict, verdicts: dict, rank_scores: dict) -> float:
     """Higher = better. Jupiter's own conviction_score drives it; the sector
     verdict and rank score only break ties / nudge buys."""
@@ -443,6 +455,24 @@ def _pitch_score(trade: dict, verdicts: dict, rank_scores: dict) -> float:
     return base
 
 
+def _pitch_key(trade: dict, verdicts: dict, rank_scores: dict, holdings: dict) -> tuple:
+    """Sort key (ascending = better first). Dec 19 2026: exact score ties used to fall to
+    input order, i.e. sector order, so MSFT and TJX lost to CAT and CBRE only because Mag7 and
+    Retail come later. Order now: (1) pitch score; (2) position weight: a BUY prefers the
+    smaller existing position (diversify; a new position counts as 0) and a REDUCTION prefers
+    the larger one (trim the biggest concentration first); (3) ticker, so it is deterministic."""
+    t = str(trade.get("ticker", "")).upper()
+    is_buy = trade.get("action") in ("NEW_POSITION", "ADD_TO_POSITION")
+    try:
+        mv = float(((holdings or {}).get("positions", {}).get(t, {}) or {}).get("market_value", 0) or 0)
+    except (TypeError, ValueError):
+        mv = 0.0
+    w = (-mv) if not is_buy else mv           # ascending: buy small-first, reduction large-first
+    if is_buy and trade.get("action") == "NEW_POSITION":
+        w = 0.0
+    return (-round(_pitch_score(trade, verdicts, rank_scores), 6), w, t)
+
+
 def select_weekly_pitches(trades: list, verdicts: dict, rank_scores: dict,
                           holdings: dict, config: dict) -> tuple[list, list]:
     """
@@ -451,7 +481,9 @@ def select_weekly_pitches(trades: list, verdicts: dict, rank_scores: dict,
          ACCUMULATE names (an ACCUMULATE is not a sell, an AVOID is not a buy)
       2. buys on WATCH names need a high conviction score
       3. keep the top `max_weekly_pitches` BUYS and, separately, the top
-         `max_weekly_reductions` REDUCTIONS (default: same number) by score
+         `max_weekly_reductions` REDUCTIONS (default: same number) by score;
+         exact ties: buys prefer the smaller existing position, reductions the
+         larger one (see _pitch_key)
       4. cash check: kept buys must fit within (cash - floor) + kept sells;
          drop the lowest-scored buys until they do
 
@@ -490,11 +522,11 @@ def select_weekly_pitches(trades: list, verdicts: dict, rank_scores: dict,
 
     kept = []
     for pool, cap, label in ((buy_pool, max_n, "buy"), (red_pool, max_r, "reduction")):
-        pool.sort(key=lambda t: _pitch_score(t, verdicts, rank_scores), reverse=True)
+        pool.sort(key=lambda t: _pitch_key(t, verdicts, rank_scores, holdings))
         kept += pool[:cap]
         for t in pool[cap:]:
             dropped.append({**t, "dropped_reason": f"below weekly {label} cap of {cap}"})
-    kept.sort(key=lambda t: _pitch_score(t, verdicts, rank_scores), reverse=True)
+    kept.sort(key=lambda t: _pitch_key(t, verdicts, rank_scores, holdings))
 
     summary = (holdings or {}).get("summary", {})
     total = summary.get("total_portfolio_value", 0)
@@ -512,7 +544,7 @@ def select_weekly_pitches(trades: list, verdicts: dict, rank_scores: dict,
             sells = [t for t in kept if t.get("action") not in ("NEW_POSITION", "ADD_TO_POSITION")]
             if sum(map(_d, buys)) <= room + sum(map(_d, sells)) or not buys:
                 break
-            worst = min(buys, key=lambda t: _pitch_score(t, verdicts, rank_scores))
+            worst = max(buys, key=lambda t: _pitch_key(t, verdicts, rank_scores, holdings))   # last in the same order
             kept.remove(worst)
             dropped.append({**worst, "dropped_reason": "kept buys would breach the cash floor"})
     return kept, dropped
@@ -972,7 +1004,11 @@ def compute_deltas(curr_results: list, prev_results: list,
         dd_chg = (c_dd - p_dd if c_dd and p_dd else None)
 
         # MA signal flip
-        ma_flip = (c_ma != p_ma and p_ma != "N/A" and c_ma != "N/A")
+        # Dec 19 2026: compare the 50D/200D STRUCTURE only. The full string also carries the
+        # price-vs-MAs suffix and the "N sessions ago" count, which changed every week
+        # (5 of 5 flips on Dec 19 were price crossing an MA or the count ticking up).
+        _cs, _ps = _ma_state(c_ma), _ma_state(p_ma)
+        ma_flip = (_cs is not None and _ps is not None and _cs != _ps)
 
         # Verdict change
         prev_v = prev_verdicts.get(ticker, "")
