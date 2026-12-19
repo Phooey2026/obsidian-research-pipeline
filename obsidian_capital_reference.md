@@ -2533,6 +2533,27 @@ portfolio $189.49M.
   compares the 50D/200D structure only (`_ma_state` in `sector_ranking.py`). The dashboard's MA Signal tile
   shows a short label (Golden Cross / Death Cross / 50D above or below 200D, full text on hover; display
   only). Pitch-cap exact ties now use position weight (see the pitch cap section).
+- ✅ **Financial-currency guard (Dec 19, `mcp/app.py`)**: NVO's price and EPS are USD but Yahoo gives
+  revenue, FCF, cash and debt in DKK, so Price/Sales (0.51x), Price/FCF (3.9x) and EV ratios were about
+  6.5x too cheap, and Jupiter rated NVO ACCUMULATE 9.0 partly on them (a $500k NEW_POSITION settled
+  Dec 19). `_normalize_financial_currency()` runs in `get_stock_info`, `get_fundamentals` and
+  `get_earnings`: when `financialCurrency` differs from `currency` it tests the numbers (revenue x margin
+  vs EPS x shares), converts at Yahoo's FX rate only if they match the financial currency, recomputes
+  P/S, P/FCF and EV ratios, withholds PEG, and prints a "Currency note" line. A scan of all 128 tickers
+  (Dec 19) found exactly two mismatches: NVO (DKK) and VALE (BRL; its revenue showed as $215.8B against a
+  $41B market cap, which is also what "VALE balance sheet" in Jansky's known-issues list was). Two tests vote:
+  net income implied by revenue x margin vs EPS x shares, and book equity implied by debt/(D/E) vs market
+  cap/(P/B). The first does not fit VALE (TTM one-offs); the second fits both. Convert only if one test
+  says "financial currency" and none says "price currency". Corrected: NVO about 3.3x sales and 25x
+  price/FCF; VALE about 1.1x sales and 26x price/FCF (was 0.19x and 4.8x). The annual revenue trend in
+  `get_earnings` is not converted.
+- ✅ **Pass 21 now sees Jansky's own earlier notes (Dec 19, `jansky_review.py`)**: `pass_trade_review(data,
+  pass_notes)` attaches, for each pitched ticker, the paragraphs of this week's synthesis and of its sector
+  review (Mercury's review for ETFs) that name it (`_pitched_ticker_findings`, at most 3 paragraphs per source,
+  600 chars each, 12,000 chars in all, sized against the 128,000-byte argv budget). The prompt tells Jansky to
+  weigh them: a pitch resting on inputs its own review called unreliable or "not actionable" should be rejected
+  unless other verified grounds exist; a shaky thesis is not by itself a reason to reject a reduction. Cause: on
+  Dec 19 Pass 21 approved NVO while Pass 20 called it not actionable, because Pass 21 never saw Pass 20.
 - ℹ️ Pass 21 duplicate-VDE / "8 of 9" parse problem from Nov 28 did not recur; cause still unidentified.
 
 **Outstanding items**

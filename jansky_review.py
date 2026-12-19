@@ -1369,7 +1369,131 @@ def _salvage_ticker_entries(output: str) -> list[dict]:
     return salvaged
 
 
-def pass_trade_review(data: dict) -> tuple[str, list[dict]]:
+def _trade_review_prompt(holdings_line, total_buy_dollars, cash_warning, min_trade, max_trade,
+                         max_etf_pct, max_eq_pct, cash_floor_pct, trades_text, findings_block) -> str:
+    """Pass 21 review prompt. findings_block holds Jansky's own earlier notes on the pitched
+    tickers (see _pitched_ticker_findings); empty when none apply."""
+    findings = ""
+    if findings_block:
+        findings = (
+            "\nYOUR OWN EARLIER FINDINGS THIS WEEK ON THESE TICKERS (from your Pass 1-20 notes):\n"
+            "Weigh these before deciding. If your own review says a pitched name's valuation, data or "
+            "legal inputs are unreliable, contradicted or \"not actionable\", a pitch whose thesis rests "
+            "on those inputs should be REJECTED unless the pitch also gives other verified grounds; "
+            "say which finding drove the decision. A finding that a holding's thesis is shaky is not "
+            "by itself a reason to reject a REDUCTION of it. Findings that do not touch the pitch's "
+            "thesis should not change it. Use only what appears below; do not add facts of your own.\n\n"
+            + findings_block + "\n"
+        )
+    return f"""You are Jansky, Head of AI Operations at Obsidian Capital.
+
+You are reviewing this week's trade pitches from Jupiter (equities) and
+Mercury (ETFs). Your job is to APPROVE or REJECT each pitch, then write
+your feedback so Jupiter and Mercury can improve future pitches.
+
+{holdings_line}
+Total pitched buys: ${total_buy_dollars:,.0f}
+{cash_warning}
+
+Trade limits (hard rules):
+  Min: ${min_trade:,.0f}  |  Max: ${max_trade:,.0f}
+  Max single ETF: {max_etf_pct:.0f}%  |  Max single equity: {max_eq_pct:.0f}%
+  Cash floor: {cash_floor_pct:.0f}% — do NOT approve buys that breach this
+
+NOTE (Oct 2026): settle_portfolio.py now enforces this floor as a hard
+stop at settlement time — it will refuse to settle any approved buy that
+would drop cash below {cash_floor_pct:.0f}%, regardless of what you decide
+here. Your approval is no longer the only line of defense, but it is
+still the only place that decides WHICH buys get cut if you approve more
+than the floor allows: settlement respects the priority ranking you
+provide in the decisions JSON (lowest priority number funded first,
+highest priority number rejected first if cash runs out). An approval you
+give no real thought to prioritizing could mean your best idea gets cut
+instead of your weakest one.
+
+For EACH trade write your decision and rationale. Be specific — cite the
+data, coach the agents, explain every rejection clearly.
+
+TRADE PITCHES THIS WEEK:
+{trades_text}
+{findings}"""
+
+
+def _pitched_ticker_findings(all_trades: list, pass_notes: dict, data: dict,
+                             budget_chars: int = 12000) -> str:
+    """Dec 19 2026: Pass 21 saw only each pitch's rationale and key risk, never Jansky's own
+    Pass 1-20 notes, so NVO was APPROVED in the same run whose synthesis called it "not
+    actionable" (valuation inputs Jupiter's own section 11 had disqualified; later traced to
+    a DKK/USD mix-up in the feed). Pull the paragraphs of this week's earlier notes that name
+    each pitched ticker: the sector review (or Mercury's review for ETFs) and the synthesis.
+    Returns "" when nothing applies. Capped at budget_chars so the prompt stays far below the
+    per-argument byte limit."""
+    if not pass_notes or budget_chars <= 0:
+        return ""
+    sectors = data.get("sectors", {}) or {}
+    t2s = {t: sec for sec, ts in sectors.items() for t in ts}
+    bad_prefix = ("class ", "series ", "part ", "item ", "section ", "tier ", "type ")
+
+    def paras(text: str) -> list:
+        return [x.strip() for x in re.split(r"\n\s*\n|\n(?=\s*(?:[-*\u2022]|\d+[.)])\s)", text or "") if x.strip()]
+
+    def mentions(par: str, tk: str) -> bool:
+        for m in re.finditer(r"(?<![A-Za-z0-9])" + re.escape(tk) + r"(?![A-Za-z0-9])", par):
+            if len(tk) <= 2 and par[max(0, m.start() - 8):m.start()].lower().endswith(bad_prefix):
+                continue
+            return True
+        return False
+
+    def clip(par: str, tk: str, n: int = 600) -> str:
+        """Shorten a long paragraph to about n chars, starting at the sentence that first names tk."""
+        par = " ".join(par.split())
+        if len(par) <= n:
+            return par
+        m = re.search(r"(?<![A-Za-z0-9])" + re.escape(tk) + r"(?![A-Za-z0-9])", par)
+        start = 0
+        if m:
+            start = max(par.rfind(". ", 0, m.start()), par.rfind("; ", 0, m.start()))
+            start = start + 2 if start >= 0 else 0
+        cut = par[start:start + n]
+        if start + n < len(par):
+            end = max(cut.rfind(". "), cut.rfind("; "))
+            cut = (cut[:end + 1] if end > n // 2 else cut.rstrip()) + " ..."
+        return ("... " if start else "") + cut
+
+    out, used, with_findings = [], 0, 0
+    seen = set()
+    for trade in all_trades:
+        tk = str(trade.get("ticker", "")).upper()
+        if not tk or tk in seen:
+            continue
+        seen.add(tk)
+        sources = [("Synthesis", pass_notes.get("synthesis", ""))]
+        sec = t2s.get(tk)
+        if sec and pass_notes.get(sec):
+            sources.append((f"{sec} sector review", pass_notes.get(sec, "")))
+        elif not sec:
+            sources.append(("Mercury review", pass_notes.get("mercury", "")))
+        block = []
+        for label, text in sources:
+            hits = [clip(x, tk) for x in paras(text) if mentions(x, tk)][:3]
+            for h in hits:
+                block.append(f"  [{label}] {h}")
+        if not block:
+            continue
+        entry = f"{tk}:\n" + "\n".join(block)
+        if used + len(entry) > budget_chars:
+            out.append("(further findings omitted to stay within the prompt size limit)")
+            break
+        out.append(entry)
+        used += len(entry)
+        with_findings += 1
+    if not out:
+        return ""
+    print(f"    Earlier findings attached for {with_findings} of {len(seen)} pitched tickers ({used:,} chars)")
+    return "\n\n".join(out)
+
+
+def pass_trade_review(data: dict, pass_notes: dict = None) -> tuple[str, list[dict]]:
     """
     Review all Jupiter and Mercury trade pitches.
     Enforces position limits, cash floor, and trade size constraints.
@@ -1547,38 +1671,14 @@ def pass_trade_review(data: dict) -> tuple[str, list[dict]]:
         if total_val else "Portfolio data unavailable"
     )
 
-    prompt = f"""You are Jansky, Head of AI Operations at Obsidian Capital.
+    def _build_prompt(findings_block: str) -> str:
+        return _trade_review_prompt(holdings_line, total_buy_dollars, cash_warning, min_trade, max_trade,
+                                    max_etf_pct, max_eq_pct, cash_floor_pct, trades_text, findings_block)
 
-You are reviewing this week's trade pitches from Jupiter (equities) and
-Mercury (ETFs). Your job is to APPROVE or REJECT each pitch, then write
-your feedback so Jupiter and Mercury can improve future pitches.
-
-{holdings_line}
-Total pitched buys: ${total_buy_dollars:,.0f}
-{cash_warning}
-
-Trade limits (hard rules):
-  Min: ${min_trade:,.0f}  |  Max: ${max_trade:,.0f}
-  Max single ETF: {max_etf_pct:.0f}%  |  Max single equity: {max_eq_pct:.0f}%
-  Cash floor: {cash_floor_pct:.0f}% — do NOT approve buys that breach this
-
-NOTE (Oct 2026): settle_portfolio.py now enforces this floor as a hard
-stop at settlement time — it will refuse to settle any approved buy that
-would drop cash below {cash_floor_pct:.0f}%, regardless of what you decide
-here. Your approval is no longer the only line of defense, but it is
-still the only place that decides WHICH buys get cut if you approve more
-than the floor allows: settlement respects the priority ranking you
-provide in the decisions JSON (lowest priority number funded first,
-highest priority number rejected first if cash runs out). An approval you
-give no real thought to prioritizing could mean your best idea gets cut
-instead of your weakest one.
-
-For EACH trade write your decision and rationale. Be specific — cite the
-data, coach the agents, explain every rejection clearly.
-
-TRADE PITCHES THIS WEEK:
-{trades_text}
-"""
+    _base_bytes = len(_build_prompt("").encode("utf-8"))
+    _budget = min(12000, (SECTOR_PROMPT_MAX_BYTES - _base_bytes) // 3 - 500)   # chars; up to 3 bytes each
+    findings_block = _pitched_ticker_findings(all_trades, pass_notes or {}, data, _budget)
+    prompt = _build_prompt(findings_block)
 
     notes = _call_jansky(prompt, "Trade Review")
 
@@ -2496,7 +2596,7 @@ def main():
 
     # ── Pass 21: Trade Review ─────────────────────────────────────────────
     if not PASS_FILTER or PASS_FILTER in ("trades", "all"):
-        trade_note, trade_decisions_list = pass_trade_review(data)
+        trade_note, trade_decisions_list = pass_trade_review(data, pass_notes)
         pass_notes["trade_review"] = trade_note
         if trade_decisions_list and not DRY_RUN:
             write_trade_feedback(trade_decisions_list, config)
